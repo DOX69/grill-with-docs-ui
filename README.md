@@ -44,11 +44,11 @@ The agent opens the page in your browser and prints its URL too, in case no brow
 could be opened (a headless or remote machine). Answer by clicking an option (the recommended one is
 outlined) or writing free text. A card marked "Pick one or more" takes any number of
 options, and each click toggles one. Start a discussion in the right-hand panel; use **Defer** and **Reopen** on a card when
-you want to. Staged actions and typed drafts survive a reload. **Send N to Agent** (⌘↩)
+you want to. Staged actions and typed drafts survive a reload. **Send N to Agent** (Ctrl+Enter on Windows, Cmd+Enter on macOS)
 ships staged actions together with text left in any question's discussion or the visual
 feedback box, including questions you navigated away from. These notes count toward the
 Send total and can enable Send on their own; sending clears their boxes. A free-text answer
-is sent only once staged (**Stage text**, or ⌘↩ in its box): until then it stays in its box,
+is sent only once staged (**Stage text** or the same shortcut inside its box): until then it stays in its box,
 does not count toward Send, and the footer names the question in a warning. If sending fails, carried notes remain
 staged and removable. **Explore deeper** next to a question's title goes to
 the agent the moment you click it, and the pros and cons table for that question's options
