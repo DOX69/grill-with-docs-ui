@@ -22,7 +22,9 @@ const errors = [];
 page.on("pageerror", (error) => errors.push(error.message));
 let child, port;
 async function stop() {
-  if (child && child.exitCode === null) await new Promise((resolve) => { child.once("exit", resolve); child.kill(); });
+  if (child && child.exitCode === null && child.signalCode === null) {
+    await new Promise((resolve) => { child.once("exit", resolve); child.kill(); });
+  }
 }
 try {
   // Reuse the same browser and origin for two grills: the unchecked preference

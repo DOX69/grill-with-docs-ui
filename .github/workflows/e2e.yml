@@ -24,9 +24,9 @@ jobs:
           node-version: 22
       - run: npm install --no-save @playwright/test@1.65.2
       - if: runner.os == 'Linux'
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps --only-shell chromium
       - if: runner.os == 'Windows'
-        run: npx playwright install chromium
+        run: npx playwright install --only-shell chromium
       - run: node test/page.e2e.mjs
       - run: node test/manual-visual.e2e.mjs
       - run: node test/listener.e2e.mjs

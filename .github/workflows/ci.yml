@@ -31,3 +31,7 @@ jobs:
       - run: node --check markdown.mjs
       - run: node --check documents.mjs
       - run: node --test test/*.test.mjs
+      - if: runner.os == 'Windows'
+        run: npm install --no-save @openai/codex@0.173.0
+      - if: runner.os == 'Windows'
+        run: node test/codex-install.e2e.mjs
