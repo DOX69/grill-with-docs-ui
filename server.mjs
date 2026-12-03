@@ -72,8 +72,8 @@ function projectRoot(cwd) {
   try {
     const root = execFileSync("git", ["rev-parse", "--show-toplevel"],
       { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return fs.realpathSync(root);
-  } catch { return fs.realpathSync(cwd); }
+    return fs.realpathSync.native(root);
+  } catch { return fs.realpathSync.native(cwd); }
 }
 const localUrl = (url) => typeof url === "string" && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(url);
 const keyOf = (root) => createHash("sha256").update(root).digest("hex");

@@ -16,7 +16,7 @@ function resolveDocument(project, relative) {
     throw new Error(`unsupported document path: ${relative}`);
   }
 
-  let target = fs.realpathSync(project);
+  let target = fs.realpathSync.native(project);
   for (const [i, part] of parts.entries()) {
     target = path.join(target, part);
     const info = fs.lstatSync(target, { throwIfNoEntry: false });

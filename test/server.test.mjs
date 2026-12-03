@@ -45,7 +45,7 @@ const newSession = (cwd, topic = "Fonts") => JSON.parse(run(["new", "--topic", t
 test("new: outside git the key comes from the cwd; state.json skeleton is written", () => {
   const cwd = tmp("grill-nogit-");
   const out = newSession(cwd);
-  const real = realpathSync(cwd);
+  const real = realpathSync.native(cwd);
   assert.equal(out.project, real);
   assert.match(out.key, /^[a-f0-9]{64}$/);
   assert.ok(out.session.startsWith(join(home, "sessions", out.key) + sep), out.session);
@@ -65,8 +65,8 @@ test("new: sessions are scoped to the original worktree", () => {
   git(["worktree", "add", "-q", wt, "-b", "side"], repo);
   const a = newSession(repo), b = newSession(wt), c = newSession(repo);
   assert.notEqual(a.key, b.key);
-  assert.equal(a.project, realpathSync(repo));
-  assert.equal(b.project, realpathSync(wt));
+  assert.equal(a.project, realpathSync.native(repo));
+  assert.equal(b.project, realpathSync.native(wt));
   assert.equal(JSON.parse(run(["sessions"], { cwd: wt })).session, b.session);
   assert.notEqual(a.session, c.session);
 });

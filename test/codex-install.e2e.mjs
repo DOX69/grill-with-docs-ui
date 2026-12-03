@@ -42,7 +42,7 @@ try {
       assert.ok(found, JSON.stringify(errors));
       assert.equal(found.enabled, true);
       assert.equal(found.scope, "repo");
-      assert.equal(realpathSync(found.path), realpathSync(join(skill, "SKILL.md")));
+      assert.equal(realpathSync.native(found.path), realpathSync.native(join(skill, "SKILL.md")));
       validated = true;
       break;
     }
