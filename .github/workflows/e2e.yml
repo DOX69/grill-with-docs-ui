@@ -11,15 +11,24 @@ permissions:
 
 jobs:
   page:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - run: npm install --no-save @playwright/test@1
-      - run: npx playwright install --with-deps chromium
+      - run: npm install --no-save @playwright/test@1.65.2
+      - if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
+      - if: runner.os == 'Windows'
+        run: npx playwright install chromium
       - run: node test/page.e2e.mjs
       - run: node test/manual-visual.e2e.mjs
       - run: node test/listener.e2e.mjs
+      - run: node test/subagent-toggle.e2e.mjs
+      - run: node test/documents.e2e.mjs

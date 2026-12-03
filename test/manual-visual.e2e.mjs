@@ -36,7 +36,7 @@ try {
       if (line) { clearTimeout(timeout); resolve(JSON.parse(line).url); }
     });
   });
-  browser = await chromium.launch();
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   const page = await browser.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));

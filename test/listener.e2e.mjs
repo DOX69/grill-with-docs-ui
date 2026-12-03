@@ -31,7 +31,7 @@ let browser;
 let waiter;
 try {
   const ready = JSON.parse(cli(["serve", "--session", session, "--detach"]));
-  browser = await chromium.launch();
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));

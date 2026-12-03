@@ -1,15 +1,13 @@
 #!/usr/bin/env node
-// grill-with-ui server. Plain Node, no dependencies, no build step.
+// grill-with-docs-ui server. Plain Node, no dependencies, no build step.
 //
 //   new      --topic T [--intent I] [--doc P]         create a session folder under GRILL_HOME, print {session,key,project,id,doc,intent}
-//   serve    --session DIR [--port N] [--host ADDR | --lan] [--open | --open-command P] [--detach]
+//   serve    --session DIR [--port N] [--open | --open-command P] [--detach]
 //                                                   serve the page; append each Send to events.jsonl AND print the same
 //                                                   line to stdout (this process is the agent's Monitor command).
 //                                                   Without --port it retries the port it used last time, then falls
 //                                                   back to an ephemeral one, so an open tab survives a restart.
-//                                                   Loopback is the default: --lan listens on all interfaces and
-//                                                   prints a LAN URL next to the localhost one; --host ADDR is the
-//                                                   escape hatch. --open attempts to open the live page in a browser
+//                                                   --open attempts to open the local page in a browser
 //                                                   (best effort, never fails setup); --open-command P runs P with
 //                                                   the URL as its argument instead of the OS opener.
 //                                                   For --detach startup and reuse, see SKILL.md (Wait mode).
@@ -17,24 +15,24 @@
 //   pending  --session DIR                          print every Send past agent.handled (replay on resume)
 //   wait     --session DIR [--after N] [--timeout S] block until a Send newer than seq N lands, print it, exit 0
 //                                                   (exit 3 on timeout) — for agents without a Monitor tool
-//   url      --session DIR [--timeout S] [--all]    print the running server's url (from server.json);
-//                                                   --all also prints the LAN URL when the server exposes one
+//   url      --session DIR [--timeout S]            print the running server's URL (from server.json)
 //   patch    --session DIR [--file P]               apply a JSON patch (stdin, or the file P) to state.json: merge,
 //                                                   validate, write atomically, print one short summary line
 //
 // Session and global file inventory: README.md (Files).
 import http from "node:http";
-import crypto from "node:crypto";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import tty from "node:tty";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { applyDocuments } from "./documents.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const HERE = path.dirname(SELF);
-const HOME = process.env.GRILL_HOME || path.join(os.homedir(), ".grill-with-ui");
+const HOME = process.env.GRILL_HOME || path.join(os.homedir(), ".grill-with-docs-ui");
 // ui.json is global, not per session: the theme must survive a new grill on a new port.
 const THEMES = ["system", "light", "dark"];
 const uiFile = path.join(HOME, "ui.json");
@@ -43,7 +41,7 @@ const readTheme = () => {
 };
 
 function parseArgs(argv) {
-  const o = { _: [] };
+  const o = Object.assign(Object.create(null), { _: [] });
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) { o._.push(a); continue; }
@@ -59,7 +57,7 @@ const die = (msg, code = 2) => { process.stderr.write(`grill: ${msg}\n`); proces
 function writeJson(file, obj) {
   const text = JSON.stringify(obj, null, 2) + "\n";
   const tmp = `${file}.${process.pid}.tmp`;
-  try { fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+  try { fs.writeFileSync(tmp, text, { mode: 0o600 }); fs.renameSync(tmp, file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
   return Buffer.byteLength(text);
 }
 function mustSession(o) {
@@ -69,15 +67,16 @@ function mustSession(o) {
   return dir;
 }
 
-// ---- session key: git common root (all worktrees share it), cwd outside git ----
+// ---- Each Git worktree owns its documents and sessions. ----
 function projectRoot(cwd) {
   try {
-    const common = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    const root = execFileSync("git", ["rev-parse", "--show-toplevel"],
       { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return fs.realpathSync(path.dirname(common));
+    return fs.realpathSync(root);
   } catch { return fs.realpathSync(cwd); }
 }
-const keyOf = (root) => root.replace(/^[\\/]+/, "").replace(/[\\/:]+/g, "-");
+const localUrl = (url) => typeof url === "string" && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(url);
+const keyOf = (root) => createHash("sha256").update(root).digest("hex");
 function stamp(d = new Date()) {
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
@@ -87,11 +86,11 @@ function cmdNew(o) {
   const project = projectRoot(process.cwd());
   const key = keyOf(project);
   const dir = path.join(HOME, "sessions", key);
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const id = stamp();
   let session = path.join(dir, id);
   for (let n = 2; fs.existsSync(session); n++) session = path.join(dir, `${id}-${n}`);
-  fs.mkdirSync(session);
+  fs.mkdirSync(session, { mode: 0o700 });
   const now = new Date().toISOString();
   writeJson(path.join(session, "state.json"), {
     topic: typeof o.topic === "string" ? o.topic : "",
@@ -99,7 +98,7 @@ function cmdNew(o) {
     doc: typeof o.doc === "string" ? o.doc : "",
     project, created: now, agent: { status: "working", since: now }, terms: [], questions: [],
   });
-  fs.writeFileSync(path.join(session, "events.jsonl"), "");
+  fs.writeFileSync(path.join(session, "events.jsonl"), "", { mode: 0o600 });
   print({ session, key, project, id: path.basename(session), doc: typeof o.doc === "string" ? o.doc : "", intent: typeof o.intent === "string" ? o.intent : "" });
 }
 
@@ -121,13 +120,14 @@ const isOpen = (q) => q.status === "open" || q.status === "reopened";
 
 // ---- sessions (for resume) ----
 function cmdSessions(o) {
-  const dir = path.join(HOME, "sessions", keyOf(projectRoot(process.cwd())));
+  const project = projectRoot(process.cwd());
+  const dir = path.join(HOME, "sessions", keyOf(project));
   if (!fs.existsSync(dir)) return;
   const rows = [];
   for (const id of fs.readdirSync(dir)) {
     const session = path.join(dir, id);
     const st = readState(session);
-    if (!st) continue;
+    if (!st || st.project !== project) continue;
     const qs = Array.isArray(st.questions) ? st.questions : [];
     rows.push({
       session, id, topic: st.topic || "", intent: st.intent || "", doc: st.doc || "", created: st.created || "", finished: st.finished || null,
@@ -175,44 +175,9 @@ function listenerOf(session, selfListening) {
 }
 
 // ---- serve ----
-// A printed URL is a promise the server keeps: the LAN URL is printed only
-// when the server actually listens beyond loopback (--lan or an --host that
-// binds all interfaces). The default stays loopback-only.
-function lanIPv4All() {
-  const out = [];
-  for (const addrs of Object.values(os.networkInterfaces())) {
-    for (const a of addrs || []) {
-      if (a && a.family === "IPv4" && !a.internal) out.push(a.address);
-    }
-  }
-  return out;
-}
-// Prefer the Wi-Fi-style private ranges over VPN/carrier addresses: on a machine
-// with Tailscale the first non-internal IPv4 can be 100.x, not the LAN one.
-function isRFC1918(ip) {
-  if (ip.startsWith("10.")) return true;
-  if (ip.startsWith("192.168.")) return true;
-  const m = ip.match(/^172\.(\d+)\./);
-  if (m) { const n = Number(m[1]); return n >= 16 && n <= 31; }
-  return false;
-}
-function lanIPv4() {
-  const all = lanIPv4All();
-  return all.find(isRFC1918) || all[0] || null;
-}
-// Loopback in the forms Node reports it: 127.0.0.1, ::1, and IPv4-mapped ::ffff:127.0.0.1.
-function isLoopbackAddr(addr) {
-  if (!addr) return true;
-  if (addr === "::1") return true;
-  const v4 = addr.startsWith("::ffff:") ? addr.slice(7) : addr;
-  return v4 === "127.0.0.1";
-}
-function isLoopbackHost(h) {
-  return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "::ffff:127.0.0.1";
-}
 function defaultOpener(url) {
   if (process.platform === "darwin") return ["open", url];
-  if (process.platform === "win32") return ["cmd", "/c", "start", "", url];
+  if (process.platform === "win32") return [process.env.ComSpec || "cmd.exe", "/d", "/c", "start", "", url];
   if (process.platform === "linux" || process.platform === "freebsd" || process.platform === "openbsd") return ["xdg-open", url];
   return null;
 }
@@ -243,36 +208,12 @@ function openPage(url, command) {
 }
 function cmdServe(o) {
   const session = mustSession(o);
-  const explicitHost = o.host !== undefined ? (o.host !== true ? String(o.host) : "") : null;
-  if (o.lan && explicitHost !== null) die("use --lan or --host <addr>, not both");
-  const openCommand = o["open-command"] !== undefined && o["open-command"] !== true ? String(o["open-command"]) : null;
+  if (o.lan !== undefined || o.host !== undefined) die("the server only listens on 127.0.0.1");
+  const openCommand = typeof o["open-command"] === "string" ? o["open-command"] : null;
   if (o["open-command"] === true) die("--open-command needs a program path");
   if (o.open && openCommand) die("use --open or --open-command <program>, not both");
-  let host = "127.0.0.1";
-  let needLanUrl = false;
-  if (o.lan) {
-    if (!lanIPv4()) die("--lan needs a LAN IPv4 interface and none was found");
-    host = "0.0.0.0";
-    needLanUrl = true;
-  } else if (explicitHost !== null) {
-    if (!explicitHost) die("--host needs an address");
-    host = explicitHost;
-  }
-  // Flags are checked here, before detaching, so a bad combination fails in the foreground. The
-  // detached child gets every other flag (--lan, --host, --open ...) and does the opening itself,
-  // once it listens.
   if (o.detach) return serveDetached(session);
-  const anyInterface = host === "0.0.0.0" || host === "::";
-  // LAN exposure needs a per-serve secret: 128 bits minted fresh on every serve.
-  // It travels in the printed LAN URL (?t=...) and is required on every request
-  // whose socket is not loopback. Loopback keeps today's behavior untouched.
-  const exposed = needLanUrl || anyInterface || !isLoopbackHost(host);
-  const lanToken = exposed ? crypto.randomBytes(16).toString("hex") : null;
-  const tokenOk = (got) => {
-    if (!lanToken || typeof got !== "string" || !got) return false;
-    const a = Buffer.from(got), b = Buffer.from(lanToken);
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
-  };
+  const host = "127.0.0.1";
   const events = path.join(session, "events.jsonl");
   const stateFile = path.join(session, "state.json");
   const serverFile = path.join(session, "server.json");
@@ -281,9 +222,14 @@ function cmdServe(o) {
   let seq = lastSeq(events);
   let lastGoodState = null;
   let selfHosts = [];
-  let selfOrigins = [];
+  const pagePolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    + "connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+  const visualPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
+    + "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; "
+    + "frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
 
-  const send = (res, code, body, type, headers = {}) => { res.writeHead(code, { "content-type": type, "cache-control": "no-store", ...headers }); res.end(body); };
+  const send = (res, code, body, type, headers = {}) => { res.writeHead(code, { "content-type": type, "cache-control": "no-store",
+    "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", ...headers }); res.end(body); };
   const json = (res, code, obj, headers) => send(res, code, JSON.stringify(obj), "application/json", headers);
   // A Send is a few KB even with long thread messages; 1 MB is generous and keeps a runaway
   // or hostile client from growing this process without bound. Rejects with TOO_LARGE.
@@ -308,41 +254,17 @@ function cmdServe(o) {
     setTimeout(() => { if (!req.complete) req.socket.destroy(); }, 2000).unref();
     json(res, 413, { error: "request body too large (limit 1 MB)" });
   };
-  // DNS rebinding: a web page whose hostname the attacker re-points at 127.0.0.1 becomes
-  // "same-origin" with this server in the browser's eyes and could read /state, /events and
-  // /visual. Its requests still carry the attacker's hostname in Host, so answer only requests
-  // addressed to this server's own loopback names. A mode that listens beyond loopback adds
-  // its own host:port to selfHosts (and so to selfOrigins). In LAN mode a non-loopback socket
-  // that presents a valid token may use any Host (the page opened as http://<name>.local:<port>/?t=…):
-  // the token is the authentication there, and a rebinding page cannot know it. A loopback
-  // socket gets no such pass: a foreign Host on loopback is refused whatever the query says.
-  const hostAllowed = (req, u) => selfHosts.includes(String(req.headers.host || "").toLowerCase())
-    || (!!lanToken && !isLoopbackAddr(req.socket.remoteAddress) && tokenOk(u.searchParams.get("t")));
-  // Browsers set Origin on every POST, same-origin or not; reject a mismatch so another tab (or
-  // the sandboxed visual iframe, whose Origin is "null") can't forge a request. No Origin at all —
-  // curl, wait mode, this project's own tests — is still allowed. http://localhost:<port> is this
-  // same server, so that spelling passes too. In LAN mode a valid token is the authentication, so
-  // it skips the allowlist (the page may be opened as http://<name>.local:<port>/?t=…), except for
-  // the opaque "null" origin: the visual iframe's src carries the token too.
-  const originOk = (req, u) => {
-    const o = req.headers.origin;
-    if (o === undefined || selfOrigins.includes(o)) return true;
-    return o !== "null" && tokenOk(u.searchParams.get("t"));
-  };
+  const originOk = (req) => req.headers.origin === undefined
+    || req.headers.origin === `http://${req.headers.host.toLowerCase()}`;
 
   const srv = http.createServer(async (req, res) => {
-    const u = new URL(req.url, "http://x");
-    const { pathname } = u;
-    if (!hostAllowed(req, u)) return json(res, 403, { error: "unrecognized Host header" });
-    // Without the token a LAN neighbor could curl a send into the agent's
-    // monitor (no-Origin requests are allowed on loopback, where only local
-    // processes can reach the port). Gate every non-loopback socket, all paths.
-    if (lanToken && !isLoopbackAddr(req.socket.remoteAddress)) {
-      if (!tokenOk(u.searchParams.get("t"))) return json(res, 403, { error: "missing or invalid LAN token" });
+    const { pathname } = new URL(req.url, "http://x");
+    if (!selfHosts.includes(String(req.headers.host || "").toLowerCase())) {
+      return json(res, 403, { error: "unrecognized Host header" });
     }
     if (req.method === "GET" && pathname === "/") {
       const html = fs.readFileSync(page, "utf8").replace("__GRILL_THEME__", readTheme());
-      return send(res, 200, html, "text/html; charset=utf-8");
+      return send(res, 200, html, "text/html; charset=utf-8", { "content-security-policy": pagePolicy });
     }
     if (req.method === "GET" && pathname === "/state") {
       // `patch` swaps state.json in atomically, but a hand-written file can be caught mid-write:
@@ -359,10 +281,10 @@ function cmdServe(o) {
       // The iframe's sandbox attribute only applies inside the page; this header sandboxes the
       // visual wherever it is opened (a new tab, a bookmark), so its scripts never get this
       // server's origin and with it /state, /events or a same-origin /send.
-      return send(res, 200, fs.readFileSync(visual), "text/html; charset=utf-8", { "content-security-policy": "sandbox allow-scripts" });
+      return send(res, 200, fs.readFileSync(visual), "text/html; charset=utf-8", { "content-security-policy": visualPolicy });
     }
     if (req.method === "POST" && pathname === "/send") {
-      if (!originOk(req, u)) return json(res, 403, { error: "cross-origin request rejected" });
+      if (!originOk(req)) return json(res, 403, { error: "cross-origin request rejected" });
       let parsed;
       try { parsed = JSON.parse(await readBody(req)); } catch (e) { return e === TOO_LARGE ? tooLarge(req, res) : json(res, 400, { error: "body must be JSON" }); }
       if (!parsed || !Array.isArray(parsed.actions) || parsed.actions.length === 0) return json(res, 400, { error: "actions must be a non-empty array" });
@@ -372,7 +294,7 @@ function cmdServe(o) {
       return json(res, 200, { ok: true, seq });
     }
     if (req.method === "POST" && pathname === "/theme") {
-      if (!originOk(req, u)) return json(res, 403, { error: "cross-origin request rejected" });
+      if (!originOk(req)) return json(res, 403, { error: "cross-origin request rejected" });
       let t;
       try { t = JSON.parse(await readBody(req)).theme; } catch (e) { if (e === TOO_LARGE) return tooLarge(req, res); }
       if (!THEMES.includes(t)) return json(res, 400, { error: "theme must be system, light or dark" });
@@ -391,26 +313,10 @@ function cmdServe(o) {
   });
   srv.on("listening", () => {
     const { port } = srv.address();
-    const display = anyInterface ? "127.0.0.1" : host;
-    let url = `http://${display}:${port}/`;
-    let lanUrl = null;
-    if (lanToken && (needLanUrl || anyInterface)) {
-      const lan = lanIPv4();
-      if (lan) lanUrl = `http://${lan}:${port}/?t=${lanToken}`;
-    } else if (lanToken) {
-      // Explicit --host with a non-loopback address: the primary URL is the LAN URL.
-      url = `http://${display}:${port}/?t=${lanToken}`;
-    }
-    // Every URL printed above names a host this server answers to.
+    const url = `http://${host}:${port}/`;
     selfHosts = ["127.0.0.1", "localhost", "[::1]"].map((h) => `${h}:${port}`);
-    if (lanUrl) selfHosts.push(new URL(lanUrl).host);
-    if (!anyInterface && display !== "127.0.0.1" && display !== "localhost") {
-      const h = display.toLowerCase();
-      selfHosts.push(`${h.includes(":") && !h.startsWith("[") ? `[${h}]` : h}:${port}`);
-    }
-    selfOrigins = selfHosts.map((h) => `http://${h}`);
-    writeJson(serverFile, { url, port, pid: process.pid, started: new Date().toISOString(), host, ...(lanUrl ? { lanUrl } : {}) });
-    print({ type: "ready", url, session, ...(lanUrl ? { lanUrl } : {}) });
+    writeJson(serverFile, { url, port, pid: process.pid, started: new Date().toISOString(), host });
+    print({ type: "ready", url, session });
     if (o.open || openCommand) openPage(url, openCommand);
   });
   srv.listen(attempt, host);
@@ -428,9 +334,9 @@ function cmdServe(o) {
 async function runningServer(session) {
   let info;
   try { info = JSON.parse(fs.readFileSync(path.join(session, "server.json"), "utf8")); } catch { return null; }
-  if (!info || !info.url || !info.pid || !alive(info.pid)) return null;
+  if (!info || !localUrl(info.url) || !info.pid || !alive(info.pid)) return null;
   try { // the pid may have been reused: trust it only if the server at that url answers for this session
-    const probe = new URL(info.url); probe.pathname = "/listener"; // keeps a --host URL's ?t= token
+    const probe = new URL("/listener", info.url);
     const r = await fetch(probe, { signal: AbortSignal.timeout(2000) });
     return r.ok && (await r.json()).session === session ? info : null;
   } catch { return null; }
@@ -439,8 +345,8 @@ async function serveDetached(session) {
   const serverFile = path.join(session, "server.json");
   const log = path.join(session, "serve.log");
   const running = await runningServer(session);
-  if (running) return print({ type: "ready", url: running.url, session, ...(running.lanUrl ? { lanUrl: running.lanUrl } : {}), pid: running.pid, log, already: true });
-  const out = fs.openSync(log, "w");
+  if (running) return print({ type: "ready", url: running.url, session, pid: running.pid, log, already: true });
+  const out = fs.openSync(log, "w", 0o600);
   // windowsHide: no console window on Windows. detached: its own process group (POSIX: a new
   // session, so a closing terminal's SIGHUP does not reach it).
   const child = spawn(process.execPath, [SELF, ...process.argv.slice(2).filter((a) => a !== "--detach")],
@@ -459,7 +365,7 @@ async function serveDetached(session) {
     try { info = JSON.parse(fs.readFileSync(serverFile, "utf8")); } catch { /* not written yet */ }
     if (info && info.pid === child.pid && info.url) {
       child.unref();
-      return print({ type: "ready", url: info.url, session, ...(info.lanUrl ? { lanUrl: info.lanUrl } : {}), pid: child.pid, log });
+      return print({ type: "ready", url: info.url, session, pid: child.pid, log });
     }
     if (exited) return fail(`the server stopped before it was ready (${exited})`);
     if (Date.now() > deadline) { try { process.kill(child.pid); } catch { /* already gone */ } return fail("the server did not start within 10s"); }
@@ -507,9 +413,8 @@ function cmdUrl(o) {
   const tick = () => {
     try {
       const info = JSON.parse(fs.readFileSync(serverFile, "utf8"));
-      if (info.url && (!info.pid || alive(info.pid))) {
+      if (localUrl(info.url) && info.pid && alive(info.pid)) {
         process.stdout.write(info.url + "\n");
-        if (o.all && info.lanUrl) process.stdout.write(info.lanUrl + "\n");
         process.exit(0);
       }
     } catch { /* not there yet */ }
@@ -622,7 +527,10 @@ function patchTerms(current, list) {
   for (const t of list) {
     if (!isObj(t) || typeof t.term !== "string" || !t.term) bad("every term entry in a patch needs a string term");
     const i = ts.findIndex((x) => isObj(x) && x.term === t.term);
-    if (i >= 0) ts[i] = clean(t); else ts.push(clean(t));
+    if (t.remove === true) {
+      if (i >= 0) ts.splice(i, 1);
+    } else if (i >= 0) ts[i] = clean(t);
+    else ts.push(clean(t));
   }
   return ts;
 }
@@ -781,10 +689,12 @@ function cmdPatch(o) {
   }
   if (!text.trim()) die("empty patch: send a JSON object shaped like state.json");
   let p;
-  try { p = JSON.parse(text); } catch (e) { die(`the patch is not valid JSON (state.json unchanged): ${oneLine(e.message)}`); }
+  try { p = JSON.parse(text.replace(/^\uFEFF/, "")); } catch (e) { die(`the patch is not valid JSON (state.json unchanged): ${oneLine(e.message)}`); }
   if (!fs.existsSync(file)) die(`no state.json in ${session}; \`new\` creates it`);
   let state;
   try { state = JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { die(`state.json in ${session} is not valid JSON, so it was not patched: ${oneLine(e.message)}`); }
+  const documents = isObj(p) && Object.hasOwn(p, "documents") ? p.documents : [];
+  if (isObj(p)) delete p.documents;
   let next;
   try { next = applyPatch(state, p, new Date().toISOString()); validateState(next); validateAxesChange(state, next); } catch (e) {
     // Every failure owes the caller one line, never a stack trace: an error the merge never
@@ -792,11 +702,22 @@ function cmdPatch(o) {
     die(e instanceof PatchError ? `patch rejected (state.json unchanged): ${oneLine(e.message)}`
       : `could not apply the patch (state.json unchanged): ${oneLine(e.message)}`);
   }
+  let saved = [];
+  try {
+    if (!Array.isArray(documents) || documents.length) {
+      if (projectRoot(process.cwd()) !== state.project) {
+        throw new Error("run document patches from the original project worktree");
+      }
+      saved = applyDocuments(state.project, documents);
+    }
+  } catch (e) {
+    die(`document patch failed (send still pending if unacknowledged): ${oneLine(e.message)}`);
+  }
   let bytes;
   try { bytes = writeJson(file, next); } catch (e) { die(`could not write state.json: ${e.code || oneLine(e.message)}`, 1); }
   // One short line, never the state itself: keeping the state out of the agent's context is the point.
   const qs = next.questions;
-  print({ ok: true, questions: qs.length, open: qs.filter(isOpen).length, handled: Number(next.agent && next.agent.handled) || 0, bytes });
+  print({ ok: true, questions: qs.length, open: qs.filter(isOpen).length, handled: Number(next.agent && next.agent.handled) || 0, bytes, ...(saved.length ? { documents: saved } : {}) });
 }
 
 const o = parseArgs(process.argv.slice(2));

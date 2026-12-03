@@ -5,8 +5,8 @@ import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { chmodSync, closeSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect, createServer } from "node:net";
-import { networkInterfaces, tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { tmpdir } from "node:os";
+import { join, dirname, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -38,8 +38,8 @@ test("new: outside git the key comes from the cwd; state.json skeleton is writte
   const out = newSession(cwd);
   const real = realpathSync(cwd);
   assert.equal(out.project, real);
-  assert.equal(out.key, real.replace(/^\//, "").replace(/\//g, "-"));
-  assert.ok(out.session.startsWith(join(home, "sessions", out.key) + "/"), out.session);
+  assert.match(out.key, /^[a-f0-9]{64}$/);
+  assert.ok(out.session.startsWith(join(home, "sessions", out.key) + sep), out.session);
   const state = JSON.parse(readFileSync(join(out.session, "state.json"), "utf8"));
   assert.equal(state.topic, "Fonts");
   assert.deepEqual(state.questions, []);
@@ -47,7 +47,7 @@ test("new: outside git the key comes from the cwd; state.json skeleton is writte
   assert.match(state.created, /^\d{4}-\d{2}-\d{2}T/);
 });
 
-test("new: a git repo and one of its worktrees share one key; two sessions never collide", () => {
+test("new: sessions are scoped to the original worktree", () => {
   const repo = tmp("grill-repo-");
   const git = (args, cwd) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdio: "pipe" });
   git(["init", "-q", "-b", "main"], repo);
@@ -55,9 +55,10 @@ test("new: a git repo and one of its worktrees share one key; two sessions never
   const wt = join(tmp("grill-wt-"), "wt");
   git(["worktree", "add", "-q", wt, "-b", "side"], repo);
   const a = newSession(repo), b = newSession(wt), c = newSession(repo);
-  assert.equal(a.key, b.key);
+  assert.notEqual(a.key, b.key);
   assert.equal(a.project, realpathSync(repo));
-  assert.equal(b.project, realpathSync(repo));
+  assert.equal(b.project, realpathSync(wt));
+  assert.equal(JSON.parse(run(["sessions"], { cwd: wt })).session, b.session);
   assert.notEqual(a.session, c.session);
 });
 
@@ -110,7 +111,10 @@ test("serve: /send rejects a mismatched Origin, allows same-origin and no-Origin
   assert.equal((await post(s.ready.url, { actions })).status, 200, "no Origin header (curl, wait mode, tests) is allowed");
   assert.equal((await withOrigin(s.ready.url.slice(0, -1))).status, 200, "the page's own origin is allowed");
   const port = Number(new URL(s.ready.url).port);
-  assert.equal((await withOrigin(`http://localhost:${port}`)).status, 200, "the same server opened as localhost is allowed");
+  const alias = `localhost:${port}`;
+  assert.equal((await raw(s.ready.url, { method: "POST", path: "/send", host: alias, body: JSON.stringify({ actions }),
+    headers: { origin: `http://${alias}` } })).status, 200, "the page can send when opened as localhost");
+  assert.equal((await withOrigin(`http://${alias}`)).status, 403, "the two loopback names are distinct browser origins");
   assert.equal((await withOrigin(`http://localhost:${port + 1}`)).status, 403, "localhost on another port is still rejected");
   assert.equal((await withOrigin("https://evil.example", "text/plain")).status, 403, "a foreign origin is rejected even as a no-preflight content-type");
   assert.equal((await withOrigin("null")).status, 403, "the sandboxed visual iframe's opaque origin is rejected too");
@@ -249,9 +253,11 @@ test("serve: /visual carries a sandbox CSP so it never runs with the grill's ori
   const s = await startServe(session); t.after(s.stop);
   const hit = await fetch(s.ready.url + "visual?v=1");
   assert.equal(hit.status, 200);
-  assert.equal(hit.headers.get("content-security-policy"), "sandbox allow-scripts");
+  assert.match(hit.headers.get("content-security-policy"), /^sandbox allow-scripts;/);
+  assert.match(hit.headers.get("content-security-policy"), /default-src 'none'/);
   const page = await fetch(s.ready.url);
-  assert.equal(page.headers.get("content-security-policy"), null, "the page itself is not sandboxed");
+  assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'none'/);
+  assert.equal(page.headers.get("referrer-policy"), "no-referrer");
 });
 
 test("serve: a request body over 1 MB is refused with 413 and nothing lands; a large real send still works", async (t) => {
@@ -383,36 +389,6 @@ test("serve --detach --open-command: the detached server opens the page once, af
   await sleep(500);
   assert.deepEqual(opened(), [ready.url], "opened exactly once, with the live URL");
   assert.match(readFileSync(join(session, "serve.log"), "utf8"), /grill: opened /, "the opener's note goes to serve.log, not the caller");
-});
-
-test("serve --detach composes with --lan and --host: the ready line carries the LAN URL, and a running server is found again", async (t) => {
-  const ip = Object.values(networkInterfaces()).flat().find((a) => a && a.family === "IPv4" && !a.internal);
-  if (!ip) { t.skip("no LAN IPv4 interface on this machine"); return; }
-  const { session } = newSession(tmp("grill-dl-"));
-  t.after(killSessionServer(session));
-  const r = detach(session, ["--lan"]);
-  assert.equal(r.status, 0, r.stderr);
-  const ready = JSON.parse(r.stdout.trim());
-  t.after(() => killPid(ready.pid));
-  assert.match(ready.url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
-  assert.match(ready.lanUrl || "", /^http:\/\/[\d.]+:\d+\/\?t=[0-9a-f]{32}$/, "the detached ready line carries the LAN URL");
-  assert.equal(ready.lanUrl, JSON.parse(readFileSync(join(session, "server.json"), "utf8")).lanUrl);
-  const lan = new URL(ready.lanUrl);
-  assert.equal((await fetch(`${lan.origin}/state${lan.search}`)).status, 200, "the LAN URL is served");
-  assert.equal((await fetch(`${lan.origin}/listener`)).status, 403, "LAN /listener without the token is refused");
-  assert.deepEqual(JSON.parse(detach(session, ["--lan"]).stdout.trim()), { ...ready, already: true });
-  await killPid(ready.pid);
-
-  // --host ADDR: the printed URL is the tokenized LAN address, and the liveness check must keep the token.
-  const { session: s2 } = newSession(tmp("grill-dh-"));
-  t.after(killSessionServer(s2));
-  const h = detach(s2, ["--host", ip.address]);
-  assert.equal(h.status, 0, h.stderr);
-  const hr = JSON.parse(h.stdout.trim());
-  t.after(() => killPid(hr.pid)); // a second server, if one was wrongly started, is the one server.json names
-  assert.match(hr.url, new RegExp(`^http://${ip.address.replace(/\./g, "\\.")}:\\d+/\\?t=[0-9a-f]{32}$`));
-  const again = JSON.parse(detach(s2, ["--host", ip.address]).stdout.trim());
-  assert.deepEqual(again, { ...hr, already: true }, "a second --detach finds the running --host server instead of starting another");
 });
 
 // ---- listener: can the page tell whether an agent is listening? ----
@@ -1089,105 +1065,13 @@ test("serve: loopback by default — no lanUrl in ready or server.json, url prin
   assert.equal(run(["url", "--session", session]), s.ready.url);
 });
 
-test("serve --lan: ready and server.json carry a tokenized LAN URL; the LAN origin is accepted", async (t) => {
-  const all = Object.values(networkInterfaces()).flat().filter((a) => a && a.family === "IPv4" && !a.internal).map((a) => a.address);
-  if (!all.length) { t.skip("no LAN IPv4 interface on this machine"); return; }
-  const rfc1918 = (ip) => ip.startsWith("10.") || ip.startsWith("192.168.") || (() => { const m = ip.match(/^172\.(\d+)\./); return !!m && Number(m[1]) >= 16 && Number(m[1]) <= 31; })();
-  const expected = all.find(rfc1918) || all[0]; // RFC 1918 first, so a Tailscale 100.x never wins over Wi-Fi
-  const { session } = newSession(tmp("grill-lan-"));
-  const s = await startServe(session, ["--lan"]); t.after(s.stop);
-  assert.match(s.ready.url, /^http:\/\/127\.0\.0\.1:\d+\/$/, "the primary URL stays localhost");
-  assert.match(s.ready.lanUrl, new RegExp(`^http://${expected.replace(/\./g, "\\.")}:\\d+/\\?t=[0-9a-f]{32}$`), "the LAN URL carries a 128-bit token and prefers RFC 1918");
-  const info = JSON.parse(readFileSync(join(session, "server.json"), "utf8"));
-  assert.equal(info.lanUrl, s.ready.lanUrl);
-  assert.equal(info.host, "0.0.0.0");
-
-  const token = new URL(s.ready.lanUrl).searchParams.get("t");
-  const lanBase = s.ready.lanUrl.replace(/\/\?t=.*$/, "/");
-  const lan = (p, tok = token) => lanBase + p + (tok ? `?t=${tok}` : "");
-  const lanOrigin = new URL(s.ready.lanUrl).origin;
-
-  assert.equal((await fetch(s.ready.url + "state")).status, 200, "localhost still serves without a token");
-  assert.equal((await fetch(lan("state"))).status, 200, "the LAN URL serves with the token");
-  assert.equal((await fetch(lanBase + "state")).status, 403, "the LAN address without a token is rejected");
-  assert.equal((await fetch(lan("state", "wrong"))).status, 403, "a wrong token is rejected");
-  const actions = [{ q: "q1", type: "defer" }];
-  const sendAs = (url, origin) => fetch(url, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ actions }) });
-  assert.equal((await sendAs(lan("send"), lanOrigin)).status, 200, "the LAN origin is accepted with the token");
-  assert.equal((await sendAs(lanBase + "send", lanOrigin)).status, 403, "a tokenless LAN send is rejected, curl included");
-  // The token is the authentication in LAN mode, so a valid one skips the Origin allowlist: the
-  // page opened as http://<name>.local:<port>/?t=… must be able to send. Token-less requests keep it.
-  const port = new URL(s.ready.url).port;
-  const dotLocal = `http://my-mac.local:${port}`;
-  assert.equal((await sendAs(lan("send"), dotLocal)).status, 200, "a .local origin with the token is accepted");
-  assert.equal((await sendAs(`${s.ready.url}send?t=${token}`, dotLocal)).status, 200, "a valid token skips the allowlist on loopback too");
-  assert.equal((await sendAs(`${s.ready.url}send?t=wrong`, dotLocal)).status, 403, "a wrong token does not skip the allowlist");
-  assert.equal((await sendAs(lan("send"), "null")).status, 403, "the sandboxed visual iframe has the token in its src, so an opaque origin stays rejected");
-  assert.equal((await sendAs(s.ready.url + "send", dotLocal)).status, 403, "a token-less request keeps the Origin allowlist");
-  assert.equal((await sendAs(s.ready.url + "send", "https://evil.example")).status, 403, "a foreign origin is still rejected on loopback");
-  const themeAs = (url, origin) => fetch(url, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ theme: "system" }) });
-  assert.equal((await themeAs(lan("theme"), dotLocal)).status, 200, "the theme toggle works from a .local origin with the token");
-  assert.equal((await themeAs(lan("theme"), "null")).status, 403, "and rejects the iframe's opaque origin");
-  assert.equal((await themeAs(lanBase + "theme", lanOrigin)).status, 403, "a tokenless LAN theme write is rejected");
-  assert.equal((await fetch(lanBase)).status, 403, "the LAN page without a token is rejected");
-  assert.equal((await fetch(lan("", token))).status, 200, "the LAN page serves with the token");
-  assert.equal((await fetch(lanBase + "events")).status, 403, "LAN /events without a token is rejected");
-  assert.equal((await fetch(lan("events"))).status, 200, "LAN /events serves with the token");
-  assert.equal((await fetch(lanBase + "visual")).status, 403, "LAN /visual without a token is rejected");
-  assert.equal((await fetch(lan("visual"))).status, 404, "LAN /visual with the token passes the gate (404, no visual yet)");
-  await s.out.nth(4); // ready + the three accepted sends
-
-  assert.deepEqual(run(["url", "--session", session, "--all"]).split("\n"), [s.ready.url, s.ready.lanUrl], "url --all prints both");
-  assert.equal(run(["url", "--session", session]), s.ready.url, "plain url still prints one line");
-});
-
-test("serve --lan: the Host check admits the LAN host, and any Host with a valid token on a LAN socket; loopback keeps its allowlist", async (t) => {
-  const lanIps = Object.values(networkInterfaces()).flat().filter((a) => a && a.family === "IPv4" && !a.internal);
-  if (!lanIps.length) { t.skip("no LAN IPv4 interface on this machine"); return; }
-  const { session } = newSession(tmp("grill-lan-host-"));
-  const s = await startServe(session, ["--lan"]); t.after(s.stop);
-  const lan = new URL(s.ready.lanUrl);
-  const token = lan.searchParams.get("t");
-  const port = lan.port;
-  const lanBase = `http://${lan.host}/`;
-  const dotLocal = `my-mac.local:${port}`;
-  const send = JSON.stringify({ actions: [{ q: "q1", type: "defer" }] });
-
-  assert.equal((await raw(lanBase, { path: `/state?t=${token}` })).status, 200, "the printed LAN host passes the Host check");
-  for (const p of ["/", "/state", "/events"]) {
-    assert.equal((await raw(lanBase, { path: `${p}?t=${token}`, host: dotLocal })).status, 200, `LAN ${p} under a .local Host with the token is served`);
-  }
-  assert.equal((await raw(lanBase, { method: "POST", path: `/send?t=${token}`, host: dotLocal, body: send, headers: { "content-type": "application/json", origin: `http://${dotLocal}` } })).status, 200, "a .local Send with the token lands");
-  for (const [path, host] of [["/state", dotLocal], ["/state?t=wrong", dotLocal], ["/state", lan.host], ["/state", `attacker.example:${port}`]]) {
-    assert.equal((await raw(lanBase, { path, host })).status, 403, `LAN ${path} with Host ${host} and no valid token is refused`);
-  }
-  for (const host of [dotLocal, `attacker.example:${port}`, lan.host.replace(/:\d+$/, `:${Number(port) + 1}`)]) {
-    const res = await raw(s.ready.url, { path: `/state?t=${token}`, host });
-    assert.equal(res.status, 403, `loopback with Host ${host} is refused even with the token`);
-    assert.deepEqual(JSON.parse(res.body), { error: "unrecognized Host header" });
-  }
-  assert.equal((await raw(s.ready.url, { path: "/state", host: lan.host })).status, 200, "the LAN host is this server, on loopback too");
-  await s.out.nth(2);
-});
-
-test("serve --host ADDR: the address it prints is an accepted Host", async (t) => {
-  const ip = Object.values(networkInterfaces()).flat().find((a) => a && a.family === "IPv4" && !a.internal);
-  if (!ip) { t.skip("no LAN IPv4 interface on this machine"); return; }
-  const { session } = newSession(tmp("grill-host-addr-"));
-  const s = await startServe(session, ["--host", ip.address]); t.after(s.stop);
-  const u = new URL(s.ready.url);
-  assert.equal(u.hostname, ip.address);
-  assert.equal((await raw(s.ready.url, { path: `/state${u.search}` })).status, 200, "the printed URL is served");
-  assert.equal((await raw(s.ready.url, { path: "/state" })).status, 403, "and still needs its token");
-});
-
-test("serve: --lan with --host, and --open with --open-command, are rejected with one stderr line", () => {
+test("serve rejects non-local bind options, including before detaching", () => {
   const { session } = newSession(tmp("grill-flag-"));
-  for (const extra of [["--lan", "--host", "127.0.0.1"], ["--lan", "--host"], ["--host"], ["--open", "--open-command", "true"]]) {
+  for (const extra of [["--lan"], ["--host", "0.0.0.0"], ["--host", "127.0.0.1"], ["--detach", "--lan"]]) {
     const r = spawnSync(process.execPath, [SERVER, "serve", "--session", session, ...extra], { encoding: "utf8", env });
-    assert.notEqual(r.status, 0);
-    assert.equal(r.stdout, "", "nothing on stdout when the flags conflict");
-    assert.match(r.stderr, /^grill: [^\n]+\n$/, "exactly one grill: line on stderr");
+    assert.equal(r.status, 2);
+    assert.equal(r.stdout, "");
+    assert.match(r.stderr, /only listens on 127\.0\.0\.1/);
   }
 });
 

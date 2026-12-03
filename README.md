@@ -1,76 +1,43 @@
-# grill-with-ui
+# grill-with-docs-ui
 
-A skill for coding agents that moves a "grilling" design interview out of the terminal and
-onto a local browser page. The agent asks its questions as cards, each with lettered options
-and a highlighted recommendation. You answer them in any order, defer or reopen them, discuss
-any single one in its own thread without losing the rest of the session, and press one
-button, **Send to Agent**, to ship everything you staged as a single turn. At the end the
-agent writes an exhaustive design doc for the topic.
+A local browser interview for Codex, based on [grill-with-ui](https://github.com/jasonku09/grill-with-ui).
+The existing UI presents questions, recommendations, per-question discussion,
+and visual prototypes. Matt Pocock’s [grill-with-docs, grilling and domain-modeling](references/mattpocock/UPSTREAM.md)
+drive one interview. Codex writes settled vocabulary, context boundaries and
+architecture decisions into the target worktree during the interview.
 
-![A grill in progress: the recommended option accepted on one question, a question asked in
-another one's discussion thread, both shipped with one Send, the agent's reply and next round
-of questions arriving, a pros and cons table from Explore deeper, a prototype of the design
-from Visualize, and that prototype redrawn after one note of feedback](docs/demo.gif)
+## Install on Windows 11
 
-Above: a recommendation accepted on Q3 and a question asked on Q4 go to the agent as one Send,
-and its reply opens the next round. Then one click on **Explore deeper** lays out the pros and
-cons of Q6's options, **Visualize** draws the design so far as a prototype, and one note in its
-feedback thread redraws it as v2 with the change asked for. Recorded against a real session by
-[`design/record-demo.mjs`](design/record-demo.mjs).
+Use PowerShell on the PC where Codex and the browser run. Install Git for Windows
+and Node.js 22 LTS or 24 LTS, then run:
 
-Under the hood it is small on purpose: one Node script and one HTML file, no dependencies,
-no build step. The agent owns `state.json` and changes it only through
-`node server.mjs patch`, sending just what changed as a small JSON patch that the script
-merges, validates, and writes atomically; a whole-file rewrite would put the entire state
-(60 KB by the end of a long grill) into the agent's context on every turn. The page appends
-one line per Send to `events.jsonl`; the server that serves the page is also the process
-whose output a persistent Monitor delivers to the agent. In wait mode the agent must keep
-its foreground listener active; a page server alone cannot wake an ended agent turn.
-Submissions made while the agent is not listening remain queued for resume.
-
-## Install
-
-The skill is a plain [Agent Skills](https://agentskills.io) folder (`SKILL.md` plus one
-script and one page), so it installs the same way everywhere: put this folder where your
-agent looks for skills, under the name `grill-with-ui`. A symlink keeps `git pull` as the
-update path; copying the folder works too. Node 20 or newer is the only requirement.
-
-```sh
-git clone https://github.com/jasonku09/grill-with-ui ~/Projects/grill-with-ui
-ln -s ~/Projects/grill-with-ui ~/.claude/skills/grill-with-ui   # Claude Code (Cursor reads it too)
-ln -s ~/Projects/grill-with-ui ~/.agents/skills/grill-with-ui   # Codex, Gemini CLI, Cursor, Copilot
+```powershell
+node --version
+git --version
+$skills = Join-Path $HOME '.agents/skills'
+$install = Join-Path $skills 'grill-with-docs-ui'
+New-Item -ItemType Directory -Force $skills | Out-Null
+git clone https://github.com/DOX69/grill-with-docs-ui.git "$install"
 ```
 
-Where each agent looks, and how to start a grill once it is there:
+Open a local Codex project or run `codex` from your work repo. The skill should
+appear in `/skills`. No npm install is needed to run it. The same setup works on
+macOS and Linux:
 
-| Agent | User-level folder | Project-level folder | Start a grill |
-|---|---|---|---|
-| Claude Code | `~/.claude/skills/` | `.claude/skills/` | `/grill-with-ui <topic>` |
-| Codex (CLI, IDE) | `~/.agents/skills/` | `.agents/skills/` | `$grill-with-ui <topic>` |
-| Gemini CLI | `~/.gemini/skills/` or `~/.agents/skills/` | `.gemini/skills/` or `.agents/skills/` | say "grill with ui: <topic>"; accept the activation prompt |
-| Cursor | `~/.cursor/skills/` or `~/.agents/skills/` (also `~/.claude/skills/`) | `.cursor/skills/` or `.agents/skills/` | `/grill-with-ui <topic>` in Agent chat |
-| GitHub Copilot (CLI, VS Code, JetBrains) | `~/.copilot/skills/` or `~/.agents/skills/` | `.github/skills/`, `.claude/skills/`, or `.agents/skills/` | say "grill with ui: <topic>" |
-| Any other agent that reads `SKILL.md` | its skills folder | | say "grill with ui: <topic>" |
+```sh
+mkdir -p ~/.agents/skills
+git clone https://github.com/DOX69/grill-with-docs-ui.git ~/.agents/skills/grill-with-docs-ui
+```
 
-Paths are from each product's documentation as of September 2026; `/skills` (Codex,
-Gemini CLI) or the agent's skill picker will show whether the install landed. The skill's
-description names the phrase "grill with ui", so plain language works on every agent.
-
-What the agent needs at run time:
-
-- **A shell tool and Node 20+.** Claude Code is woken per Send by its persistent Monitor
-  tool. Agents without one use **wait mode**: `serve --detach` starts the page server,
-  and a foreground `wait` loop receives sends. Follow [Wait mode](SKILL.md#wait-mode-agents-without-a-monitor-tool)
-  for startup, harness fallback, and turn-boundary requirements.
-- **Optionally a subagent tool**, for Visualize. See [Use](#use) for the drawing modes;
-  without a subagent tool, the agent draws inline.
+For a project-only install, clone under that project's `.agents/skills/`.
+To update, run `git -C <skill-directory> pull --ff-only`.
 
 ## Use
 
-In any project:
+In a local Codex session opened on the target project:
 
 ```
-/grill-with-ui <topic you want grilled>
+$grill-with-docs-ui <topic you want grilled>
 ```
 
 The agent opens the page in your browser and prints its URL too, in case no browser
@@ -132,7 +99,7 @@ as Send; the agent writes the design doc to the path shown in the header (defaul
 To pick up an unfinished grill, in the same project:
 
 ```
-/grill-with-ui resume
+$grill-with-docs-ui resume
 ```
 
 If the agent crashed or was closed, sends you made in the meantime are replayed on resume,
@@ -145,107 +112,45 @@ agent is not marked as working. A send then reads **Sent #N · queued until an a
 The warning is hidden when listener information is unavailable; its absence alone does not
 guarantee that an agent is listening.
 
-## Files
+### What gets written during the interview
 
-Session state lives outside your repo, so there is nothing to gitignore:
+| File | Trigger |
+| --- | --- |
+| `GLOSSARY.md` | A term settles. With several contexts, the corresponding linked glossary gets the term. |
+| `GLOSSARY-MAP.md` | An established multi-context structure, path, or relationship changes. |
+| `docs/adr/NNNN-topic.md` | A decision is costly to reverse, surprising without context, and reflects a real trade-off. Context-specific decisions may live under that context's `docs/adr/`. |
+| `docs/<topic>-design.md` | Finish writes the design recap and links to the applicable documents. A visual, if present, is exported alongside it. |
 
-```
-~/.grill-with-ui/
-  ui.json        global UI prefs shared by every grill (theme)
-  sessions/<project-key>/<YYYYMMDD-HHMMSS>/
-    state.json     written only by the agent, through `patch` (questions, recommendations, threads, status)
-    events.jsonl   appended only by the page, one line per Send
-    server.json    url, port and pid of the running server
-    listener.json  heartbeat written by a running `wait`
-    serve.log      server output from `serve --detach`
-    visual.html    the prototype or diagram, served at /visual
-```
+Example for a dbt and Snowflake project. Start in your repo with
+`$grill-with-docs-ui Cadre les écritures tardives et les corrections après clôture dans le modèle Finance dbt`.
+Codex checks models and documentation to discover the existing grain and
+business vocabulary, then asks the questions that require your judgment.
+Once you confirm what a *période clôturée* means, check the glossary in your
+worktree before finishing the interview. A cross-context Finance → Reporting
+relationship belongs in the map if the contexts and relationship are confirmed.
+You can review the changes with `git status` and `git diff`.
 
-`<project-key>` is the git common root of the project with slashes turned into dashes, so
-every worktree of a repo sees the same sessions; outside git it is the working directory.
+## Local operation
 
-In this repo: `server.mjs` (the server and CLI), `page.html` (the page), `SKILL.md` (the
-prompt the agent follows), `test/`, and `design/` + `docs/design.md` (how it was designed).
-`design/record-demo.mjs` re-records the GIF above by driving the real page; it needs
-Playwright and `ffmpeg`.
-
-## Server commands
-
-```
-node server.mjs new      --topic T [--doc P]                  create a session, print its folder
-node server.mjs serve    --session DIR [--port N] [--host ADDR | --lan] [--open | --open-command P] [--detach]
-                                                          serve the page; print one line per Send
-                                                          (--detach: in the background, output in serve.log)
-node server.mjs sessions [--all]                               list this project's sessions
-node server.mjs pending  --session DIR                         print sends past agent.handled
-node server.mjs wait     --session DIR [--after N] [--timeout S]  block until the next send (exit 3 on timeout)
-node server.mjs url      --session DIR [--timeout S] [--all]   print the running server's url (--all adds the LAN URL)
-node server.mjs patch    --session DIR [--file P]              apply a JSON patch (stdin or P) to state.json
-```
-
-Loopback is the default. Pass `--lan` when you answer from a second machine on the
-same network: the server listens on the LAN interface and `url` prints the LAN address
-next to localhost. Without `--lan` no LAN socket opens and no LAN URL prints, so a grill
-never reaches beyond its own machine by accident. LAN mode mints a random per-serve
-token and puts it in the LAN URL (`http://<ip>:<port>/?t=<token>`); every request from a
-non-loopback address needs it, including `/`, `/state`, `/visual`, `/events`, and `/send`,
-while loopback requests work exactly as before. Treat the LAN URL like a password: anyone
-with it can read the session and send to the agent, so share it only with the answering
-machine. The token is fresh on every serve.
-
-`--open` opens the live page in a browser once the server is listening. The skill passes it
-when it starts a grill, not on resume (your open tab reconnects) and not with `--lan` (you
-answer from the other machine). It is best effort: without a usable opener a one-line note
-goes to stderr, the server keeps running, and stdout carries the same ready-then-sends
-lines as ever. `--open-command P` runs `P` with the URL as its argument instead of the OS
-opener.
-
-`--detach` runs the same server in the background with its output in `serve.log`, prints
-its ready line (with `lanUrl` under `--lan`) once it listens, and exits. Every other flag
-goes to the background server, so `--open` opens the page once, from it. A server already
-running for the session is reported with `"already": true` instead of doubled, and opens
-nothing.
-
-`patch` merges by the rules in `SKILL.md` ("Patching state.json"). A bad patch exits
-non-zero and leaves the file untouched; a good one prints one short summary line, never the
-state.
-
-By default `serve` listens on 127.0.0.1. Every route requires a Host header matching
-`127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` (case-insensitive), or the host of
-a URL the server printed (the LAN URL, or the `--host` address); other values receive 403.
-The IPv6 spelling is accepted as a header, but the server does not listen on `::1`. This
-prevents a web page that points its hostname at your machine (DNS rebinding) from reading
-the session. In LAN mode a request from a non-loopback address that carries a valid token
-may use any Host, so the page also works opened as `http://<name>.local:<port>/?t=<token>`;
-a loopback request never gets that pass. The port is required: avoid `--port 80`, since
-browsers omit that default port from Host and are refused. Local clients such as curl
-remain trusted: POSTs without an Origin header are allowed after the Host check.
-
-`/visual` is sent with `Content-Security-Policy: sandbox allow-scripts`: its scripts run
-with an opaque origin, even when opened in a separate tab. They cannot read the grill's
-session responses or submit an accepted Send. This sandbox does not disable networking;
-the [visual brief](visual-brief.md#the-file) defines the artifact's offline requirements.
-POST bodies over 1 MB on `/send` and `/theme` are refused with 413.
-
-`GRILL_HOME` overrides `~/.grill-with-ui`.
+- The page server binds to `127.0.0.1` only, validates browser origins on writes and uses a sandboxed, network-restricted policy for visual previews.
+- The browser sends interview events. Codex applies document edits through a local CLI in your worktree. The server has no HTTP endpoint for writing project files.
+- Use a **local Codex session**. A remote Codex environment has a different loopback interface. The UI has no hosted backend or direct model integration. Your Codex session uses its configured model and your organisation's Codex settings for project context.
+- Server and session files live under `~/.grill-with-docs-ui/` or the directory set by `GRILL_HOME`. They include your answers and are stored as local JSON and text. Git worktrees each get their own sessions.
+- The Codex turn stays active while it listens. If the turn or terminal stops, an open page can queue replies. Run `$grill-with-docs-ui resume` in the same worktree. The URL is printed on startup if the browser opener fails.
 
 ## Tests
 
-```sh
-node --test test/server.test.mjs
-PLAYWRIGHT_PKG=/path/to/node_modules/@playwright/test/index.mjs node test/page.e2e.mjs
-PLAYWRIGHT_PKG=/path/to/node_modules/@playwright/test/index.mjs node test/manual-visual.e2e.mjs
-PLAYWRIGHT_PKG=/path/to/node_modules/@playwright/test/index.mjs node test/subagent-toggle.e2e.mjs
-PLAYWRIGHT_PKG=/path/to/node_modules/@playwright/test/index.mjs node test/listener.e2e.mjs
+```powershell
+node --test test/*.test.mjs
+npm install --no-save @playwright/test@1.65.2
+npx playwright install chromium
+node test/page.e2e.mjs
+node test/manual-visual.e2e.mjs
+node test/subagent-toggle.e2e.mjs
+node test/listener.e2e.mjs
+node test/documents.e2e.mjs
 ```
 
-The page check needs Playwright with Chromium; point `PLAYWRIGHT_PKG` at an existing install
-or run it with `@playwright/test` installed next to the repo. It starts a real server on a
-throwaway session and drives the page end to end (staging, reload, send, working state,
-server restart, finished state).
-The manual-visual check covers explicit regeneration and sandbox isolation both in the
-iframe and in a separate tab. The focused toggle check covers both drawing modes, the
-choice at Send time, and per-grill persistence. The listener check starts a `serve --detach`
-server and a real `wait`, and covers the page's "No agent is listening" status appearing,
-clearing, and returning. Set `GRILL_EVIDENCE_DIR` to save screenshots and send evidence
-from these browser checks.
+The browser suite uses a disposable workspace and a simulated Codex turn.
+`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` can point at an existing Chromium binary.
+See [SKILL.md](SKILL.md) for the browser-to-Codex protocol and document patches.

@@ -10,12 +10,16 @@ permissions:
 
 jobs:
   unit:
-    name: unit (node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+    name: unit (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         node: [20, 22, 24]
+        include:
+          - os: windows-latest
+            node: 24
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
@@ -23,4 +27,5 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: node --check server.mjs
       - run: node --check markdown.mjs
+      - run: node --check documents.mjs
       - run: node --test test/*.test.mjs
