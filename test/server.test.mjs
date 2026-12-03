@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, closeSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect, createServer } from "node:net";
@@ -28,7 +29,15 @@ async function startServe(session, extra = []) {
   const child = spawn(process.execPath, [SERVER, "serve", "--session", session, ...extra], { env, stdio: ["ignore", "pipe", "inherit"] });
   const out = lineReader(child.stdout);
   const ready = JSON.parse(await out.nth(1));
-  const stop = () => new Promise((res) => { if (child.exitCode !== null) return res(); child.on("exit", res); child.kill(); });
+  let stopped;
+  const stop = () => {
+    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    if (!stopped) {
+      stopped = once(child, "exit");
+      child.kill();
+    }
+    return stopped;
+  };
   return { child, ready, out, stop };
 }
 const newSession = (cwd, topic = "Fonts") => JSON.parse(run(["new", "--topic", topic], { cwd }));
@@ -149,10 +158,11 @@ test("wait: blocks for a seq newer than --after (default: current last), prints 
 
   const w = spawn(process.execPath, [SERVER, "wait", "--session", session, "--after", "1", "--timeout", "5"], { env, stdio: ["ignore", "pipe", "inherit"] });
   const wo = lineReader(w.stdout);
+  const exited = once(w, "close");
   await sleep(400);
   assert.equal(wo.lines.length, 0, "nothing printed before a new send");
   await post(s.ready.url, { actions: [{ q: "q1", type: "answer", kind: "option", option: "A" }] });
-  const code = await new Promise((res) => w.on("exit", res));
+  const [code] = await exited;
   assert.equal(code, 0);
   assert.equal(wo.lines.length, 1);
   assert.equal(JSON.parse(wo.lines[0]).seq, 2);
@@ -1104,7 +1114,15 @@ async function serveWithOpen(session, path, extra = ["--open"]) {
   const out = lineReader(child.stdout);
   let err = ""; child.stderr.on("data", (d) => { err += d; });
   const ready = JSON.parse(await out.nth(1));
-  const stop = () => new Promise((res) => { if (child.exitCode !== null) return res(); child.on("exit", res); child.kill(); });
+  let stopped;
+  const stop = () => {
+    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    if (!stopped) {
+      stopped = once(child, "exit");
+      child.kill();
+    }
+    return stopped;
+  };
   return { child, ready, out, stop, stderr: () => err };
 }
 const waitFor = async (cond) => { for (let i = 0; i < 40 && !cond(); i++) await sleep(100); return cond(); };
